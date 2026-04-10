@@ -1,0 +1,45 @@
+{
+    "name": "devvelvet/laraattr",
+    "description": "Build Laravel APIs by adding PHP 8 attributes to your models.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["laravel", "attributes", "api", "rest", "php8"],
+    "require": {
+        "php": "^8.1",
+        "illuminate/support": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/database": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/http": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/routing": "^10.0 || ^11.0 || ^12.0",
+        "illuminate/validation": "^10.0 || ^11.0 || ^12.0",
+        "symfony/finder": "^6.0 || ^7.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^8.0 || ^9.0 || ^10.0",
+        "pestphp/pest": "^2.0 || ^3.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "LaraAttr\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "LaraAttr\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "LaraAttr\\LaraAttrServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        },
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
