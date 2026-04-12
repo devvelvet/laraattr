@@ -11,7 +11,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Support\Facades\Cache;
+use LaraAttr\Attributes\ApiResource as ApiResourceAttribute;
 use LaraAttr\Attributes\Cache as CacheAttribute;
 use LaraAttr\Attributes\Event as EventAttribute;
 use LaraAttr\Attributes\Schema as SchemaAttribute;
@@ -53,6 +55,14 @@ final class GenericCrudController
                 $this->hideOnResult($result, $schema->hidden);
             }
 
+            $resourceClass = $this->resourceClassFor($modelClass);
+            if ($resourceClass !== null) {
+                /** @var JsonResponse $response */
+                $response = $resourceClass::collection($result)->toResponse($request);
+
+                return $response;
+            }
+
             return response()->json($result);
         });
     }
@@ -61,15 +71,20 @@ final class GenericCrudController
     {
         $modelClass = $this->modelClassFor($request);
 
-        return $this->withCache($modelClass, $request, function () use ($modelClass, $id): JsonResponse {
+        return $this->withCache($modelClass, $request, function () use ($request, $modelClass, $id): JsonResponse {
             $schema = $this->schemaFor($modelClass);
-            $model = $modelClass::query()->findOrFail($id);
+            $query = $modelClass::query();
+            $relations = $this->queries->relationsFor($modelClass, 'show');
+            if ($relations !== []) {
+                $query->with($relations);
+            }
+            $model = $query->findOrFail($id);
 
             if ($schema !== null && $schema->hidden !== []) {
                 $model->makeHidden($schema->hidden);
             }
 
-            return response()->json($model);
+            return $this->modelResponse($request, $modelClass, $model);
         });
     }
 
@@ -77,7 +92,7 @@ final class GenericCrudController
     {
         $modelClass = $this->modelClassFor($request);
         $schema = $this->schemaFor($modelClass);
-        $data = $this->validated($request, $schema);
+        $data = $this->validated($request, $schema, null);
 
         /** @var Model $model */
         $model = new $modelClass();
@@ -91,14 +106,14 @@ final class GenericCrudController
             $model->makeHidden($schema->hidden);
         }
 
-        return response()->json($model, 201);
+        return $this->modelResponse($request, $modelClass, $model, 201);
     }
 
     public function update(Request $request, int|string $id): JsonResponse
     {
         $modelClass = $this->modelClassFor($request);
         $schema = $this->schemaFor($modelClass);
-        $data = $this->validated($request, $schema);
+        $data = $this->validated($request, $schema, $id);
 
         /** @var Model $model */
         $model = $modelClass::query()->findOrFail($id);
@@ -112,7 +127,7 @@ final class GenericCrudController
             $model->makeHidden($schema->hidden);
         }
 
-        return response()->json($model);
+        return $this->modelResponse($request, $modelClass, $model);
     }
 
     public function destroy(Request $request, int|string $id): Response
@@ -150,7 +165,7 @@ final class GenericCrudController
             $model->makeHidden($schema->hidden);
         }
 
-        return response()->json($model);
+        return $this->modelResponse($request, $modelClass, $model);
     }
 
     private function modelClassFor(Request $request): string
@@ -296,13 +311,89 @@ final class GenericCrudController
     }
 
     /** @return array<string, mixed> */
-    private function validated(Request $request, ?SchemaDefinition $schema): array
+    private function validated(Request $request, ?SchemaDefinition $schema, int|string|null $id): array
     {
         if ($schema === null || $schema->rules === []) {
             return $request->all();
         }
 
-        return $request->validate($schema->rules);
+        return $request->validate($this->resolveRulePlaceholders($schema->rules, $id));
+    }
+
+    /**
+     * Substitutes the `{id}` placeholder in validation rules with the current
+     * route id. Unlocks rules like `unique:users,email,{id}`: on update the
+     * token becomes the record's id (so self-comparison passes), on store it
+     * becomes `NULL` — which Laravel's Unique rule treats as "no exclusion".
+     *
+     * @param  array<string, string|array<int, string>> $rules
+     * @return array<string, string|array<int, string>>
+     */
+    private function resolveRulePlaceholders(array $rules, int|string|null $id): array
+    {
+        $replacement = $id === null ? 'NULL' : (string) $id;
+
+        $substitute = static function (string $rule) use ($replacement): string {
+            return str_replace('{id}', $replacement, $rule);
+        };
+
+        $resolved = [];
+        foreach ($rules as $field => $fieldRules) {
+            if (is_array($fieldRules)) {
+                $resolved[$field] = array_map(
+                    static fn ($r) => is_string($r) ? $substitute($r) : $r,
+                    $fieldRules
+                );
+            } else {
+                $resolved[$field] = $substitute($fieldRules);
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Wraps a single-model response through the configured JsonResource, if
+     * one is declared via `#[ApiResource(resource: ...)]`. Falls back to the
+     * plain `response()->json()` path otherwise so existing models keep their
+     * exact response shape.
+     *
+     * @param class-string<Model> $modelClass
+     */
+    private function modelResponse(Request $request, string $modelClass, Model $model, int $status = 200): JsonResponse
+    {
+        $resourceClass = $this->resourceClassFor($modelClass);
+        if ($resourceClass === null) {
+            return response()->json($model, $status);
+        }
+
+        /** @var JsonResource $resource */
+        $resource = new $resourceClass($model);
+        /** @var JsonResponse $response */
+        $response = $resource->toResponse($request);
+        $response->setStatusCode($status);
+
+        return $response;
+    }
+
+    /**
+     * @param  class-string<Model> $modelClass
+     * @return class-string<JsonResource>|null
+     */
+    private function resourceClassFor(string $modelClass): ?string
+    {
+        $attrs = (new ReflectionClass($modelClass))->getAttributes(ApiResourceAttribute::class);
+        if ($attrs === []) {
+            return null;
+        }
+
+        /** @var ApiResourceAttribute $api */
+        $api = $attrs[0]->newInstance();
+
+        /** @var class-string<JsonResource>|null $resource */
+        $resource = $api->resource;
+
+        return $resource;
     }
 
     /**

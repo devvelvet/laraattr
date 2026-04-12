@@ -26,7 +26,7 @@ final class RRLimitedFixture
 }
 
 #[ApiResource(prefix: '/api/rrtest/auth', name: 'rrtest_auth')]
-#[Middleware('auth:sanctum', 'throttle:60,1')]
+#[Middleware(['auth:sanctum', 'throttle:60,1'])]
 final class RRAuthFixture
 {
 }
@@ -46,6 +46,19 @@ final class RRSoftDeleteFixture
 
 #[ApiResource(prefix: '/api/rrtest/derived')]
 final class RRDerivedNameFixture
+{
+}
+
+#[ApiResource(prefix: '/api/rrtest/scoped', name: 'rrtest_scoped')]
+#[Middleware('auth:sanctum', only: ['store', 'update', 'destroy'])]
+#[Middleware('throttle:60,1')]
+final class RRScopedMiddlewareFixture
+{
+}
+
+#[ApiResource(prefix: '/api/rrtest/except', name: 'rrtest_except')]
+#[Middleware('signed', except: ['index'])]
+final class RRExceptMiddlewareFixture
 {
 }
 
@@ -156,6 +169,42 @@ it('produces cacheable routes — actions are controller refs, not closures', fu
         $uses = $route->getAction('uses');
         expect($uses)->not->toBeInstanceOf(\Closure::class);
         expect((string) $uses)->toContain(GenericCrudController::class);
+    }
+});
+
+it('scopes middleware by action via the only parameter', function (): void {
+    $this->resolver->register([RRScopedMiddlewareFixture::class]);
+
+    // index is public (only throttle)
+    $index = Route::getRoutes()->getByName('rrtest_scoped.index');
+    $indexMw = $index->gatherMiddleware();
+    expect($indexMw)->toContain('throttle:60,1');
+    expect($indexMw)->not->toContain('auth:sanctum');
+
+    // store/update/destroy require auth
+    foreach (['store', 'update', 'destroy'] as $action) {
+        $route = Route::getRoutes()->getByName("rrtest_scoped.$action");
+        $mw = $route->gatherMiddleware();
+        expect($mw)->toContain('auth:sanctum');
+        expect($mw)->toContain('throttle:60,1');
+    }
+
+    // show is public (neither scoped middleware applies)
+    $show = Route::getRoutes()->getByName('rrtest_scoped.show');
+    $showMw = $show->gatherMiddleware();
+    expect($showMw)->toContain('throttle:60,1');
+    expect($showMw)->not->toContain('auth:sanctum');
+});
+
+it('excludes the listed actions via the except parameter', function (): void {
+    $this->resolver->register([RRExceptMiddlewareFixture::class]);
+
+    $index = Route::getRoutes()->getByName('rrtest_except.index')->gatherMiddleware();
+    expect($index)->not->toContain('signed');
+
+    foreach (['store', 'show', 'update', 'destroy'] as $action) {
+        $mw = Route::getRoutes()->getByName("rrtest_except.$action")->gatherMiddleware();
+        expect($mw)->toContain('signed');
     }
 });
 

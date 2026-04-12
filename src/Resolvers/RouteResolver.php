@@ -43,12 +43,11 @@ final class RouteResolver
         /** @var ApiResource $apiResource */
         $apiResource = $reflection->getAttributes(ApiResource::class)[0]->newInstance();
 
-        $middleware = [];
-        foreach ($reflection->getAttributes(Middleware::class) as $attr) {
-            /** @var Middleware $instance */
-            $instance = $attr->newInstance();
-            $middleware = array_merge($middleware, $instance->middleware);
-        }
+        /** @var array<int, Middleware> $middlewareAttrs */
+        $middlewareAttrs = array_map(
+            static fn ($attr) => $attr->newInstance(),
+            $reflection->getAttributes(Middleware::class),
+        );
 
         $prefix         = trim($apiResource->prefix, '/');
         $name           = $apiResource->name ?? str_replace('/', '.', $prefix);
@@ -56,51 +55,72 @@ final class RouteResolver
         $hasSoftDelete  = $reflection->getAttributes(SoftDelete::class) !== [];
         $controller     = GenericCrudController::class;
 
+        // Per-action middleware: each attribute declares which actions it
+        // applies to (empty `only` = all). Middleware is attached to the
+        // individual route rather than the group so different actions can
+        // have different chains (public index, auth'd update, etc.).
+        //
         // Routes use [Controller::class, 'method'] action references — NOT
         // closures — so the resulting routes are fully serializable and the
         // user can run `php artisan route:cache` without losing LaraAttr
         // routes. The model class is passed to the controller via a route
         // default (`_modelClass`), which Laravel injects into the action
         // method's `$_modelClass` parameter automatically.
-        Route::middleware($middleware)
-            ->prefix($prefix)
+        Route::prefix($prefix)
             ->name($name.'.')
-            ->group(function () use ($modelClass, $only, $hasSoftDelete, $controller): void {
-                if (in_array('index', $only, true)) {
-                    Route::get('/', [$controller, 'index'])
+            ->group(function () use ($modelClass, $only, $hasSoftDelete, $controller, $middlewareAttrs): void {
+                $attach = function (\Illuminate\Routing\Route $route, string $action) use ($modelClass, $middlewareAttrs): void {
+                    $route
                         ->defaults('_modelClass', $modelClass)
-                        ->name('index');
+                        ->name($action)
+                        ->middleware($this->middlewareFor($middlewareAttrs, $action));
+                };
+
+                if (in_array('index', $only, true)) {
+                    $attach(Route::get('/', [$controller, 'index']), 'index');
                 }
 
                 if (in_array('store', $only, true)) {
-                    Route::post('/', [$controller, 'store'])
-                        ->defaults('_modelClass', $modelClass)
-                        ->name('store');
+                    $attach(Route::post('/', [$controller, 'store']), 'store');
                 }
 
                 if (in_array('show', $only, true)) {
-                    Route::get('/{id}', [$controller, 'show'])
-                        ->defaults('_modelClass', $modelClass)
-                        ->name('show');
+                    $attach(Route::get('/{id}', [$controller, 'show']), 'show');
                 }
 
                 if (in_array('update', $only, true)) {
-                    Route::match(['put', 'patch'], '/{id}', [$controller, 'update'])
-                        ->defaults('_modelClass', $modelClass)
-                        ->name('update');
+                    $attach(Route::match(['put', 'patch'], '/{id}', [$controller, 'update']), 'update');
                 }
 
                 if (in_array('destroy', $only, true)) {
-                    Route::delete('/{id}', [$controller, 'destroy'])
-                        ->defaults('_modelClass', $modelClass)
-                        ->name('destroy');
+                    $attach(Route::delete('/{id}', [$controller, 'destroy']), 'destroy');
                 }
 
                 if ($hasSoftDelete) {
-                    Route::post('/{id}/restore', [$controller, 'restore'])
-                        ->defaults('_modelClass', $modelClass)
-                        ->name('restore');
+                    $attach(Route::post('/{id}/restore', [$controller, 'restore']), 'restore');
                 }
             });
+    }
+
+    /**
+     * Flattens every Middleware attribute whose scope includes the given
+     * action, preserving declaration order.
+     *
+     * @param  array<int, Middleware> $attrs
+     * @return array<int, string>
+     */
+    private function middlewareFor(array $attrs, string $action): array
+    {
+        $out = [];
+        foreach ($attrs as $attr) {
+            if (! $attr->appliesTo($action)) {
+                continue;
+            }
+            foreach ($attr->middleware as $m) {
+                $out[] = $m;
+            }
+        }
+
+        return $out;
     }
 }

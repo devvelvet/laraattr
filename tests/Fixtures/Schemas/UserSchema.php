@@ -15,7 +15,7 @@ final class UserSchema
     public string $name;
 
     #[Fillable]
-    #[Validate('required|email')]
+    #[Validate('required|email|unique:users,email,{id}')]
     public string $email;
 
     #[Hidden]

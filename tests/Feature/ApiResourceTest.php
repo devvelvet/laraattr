@@ -91,6 +91,48 @@ it('returns 404 when showing a missing user', function (): void {
     $this->getJson('/api/users/999')->assertNotFound();
 });
 
+it('allows updating a user with its own email (unique rule self-exclusion)', function (): void {
+    $user = User::query()->create([
+        'name' => 'Alice', 'email' => 'alice@example.com', 'password' => 'secret',
+    ]);
+
+    $this->putJson("/api/users/{$user->id}", [
+        'name'  => 'Alice Updated',
+        'email' => 'alice@example.com',
+    ])->assertOk();
+
+    expect($user->fresh()->name)->toBe('Alice Updated');
+});
+
+it('rejects updating a user to an email already used by another user', function (): void {
+    $alice = User::query()->create([
+        'name' => 'Alice', 'email' => 'alice@example.com', 'password' => 'secret',
+    ]);
+    User::query()->create([
+        'name' => 'Bob', 'email' => 'bob@example.com', 'password' => 'secret',
+    ]);
+
+    $this->putJson("/api/users/{$alice->id}", [
+        'name'  => 'Alice',
+        'email' => 'bob@example.com',
+    ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['email']);
+});
+
+it('rejects creating a user with a duplicate email (unique rule on store)', function (): void {
+    User::query()->create([
+        'name' => 'Alice', 'email' => 'alice@example.com', 'password' => 'secret',
+    ]);
+
+    $this->postJson('/api/users', [
+        'name'  => 'Impostor',
+        'email' => 'alice@example.com',
+    ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['email']);
+});
+
 it('strips non-fillable fields on create', function (): void {
     // password is hidden but NOT fillable in the schema, so even if a client
     // sends it, it should never reach the database via the controller.

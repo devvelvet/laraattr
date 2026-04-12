@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use LaraAttr\Attributes\Paginate;
 use LaraAttr\Attributes\Searchable;
 use LaraAttr\Attributes\Sortable;
+use LaraAttr\Attributes\With;
 use ReflectionClass;
 
 final class QueryResolver
@@ -28,10 +29,43 @@ final class QueryResolver
         $reflection = new ReflectionClass($modelClass);
         $query = $modelClass::query();
 
+        $relations = $this->relationsFor($reflection, 'index');
+        if ($relations !== []) {
+            $query->with($relations);
+        }
+
         $this->applySearch($query, $reflection, $request);
         $this->applySort($query, $reflection, $request);
 
         return $this->paginate($query, $reflection, $request);
+    }
+
+    /**
+     * Flatten every #[With] attribute on the model whose `only` list includes
+     * the given action. De-duplicated while preserving declaration order.
+     *
+     * @param  class-string<Model>|ReflectionClass<Model> $target
+     * @return array<int, string>
+     */
+    public function relationsFor(string|ReflectionClass $target, string $action): array
+    {
+        $reflection = $target instanceof ReflectionClass ? $target : new ReflectionClass($target);
+
+        $relations = [];
+        foreach ($reflection->getAttributes(With::class) as $attr) {
+            /** @var With $with */
+            $with = $attr->newInstance();
+            if (! in_array($action, $with->only, true)) {
+                continue;
+            }
+            foreach ($with->relations as $relation) {
+                if (! in_array($relation, $relations, true)) {
+                    $relations[] = $relation;
+                }
+            }
+        }
+
+        return $relations;
     }
 
     /** @param ReflectionClass<Model> $reflection */

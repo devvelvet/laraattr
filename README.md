@@ -5,9 +5,11 @@
 LaraAttr replaces the boilerplate Laravel API development requires (controllers, form requests, resources, route registration, …) with PHP 8 attribute declarations on your models. Inspired by Java Spring Boot's annotation-driven design, but built around Laravel's "elegance" and "developer happiness" philosophy.
 
 ```php
-#[ApiResource(prefix: '/api/users', name: 'users')]
-#[Middleware('auth:sanctum')]
+#[ApiResource(prefix: '/api/users', name: 'users', resource: UserResource::class)]
+#[Middleware('auth:sanctum', only: ['store', 'update', 'destroy'])]
+#[Middleware('throttle:60,1')]
 #[Schema(UserSchema::class)]
+#[With(['profile'])]
 #[Searchable(['name', 'email'])]
 #[Sortable(['created_at', 'name'])]
 #[Paginate(perPage: 20)]
@@ -17,12 +19,13 @@ class User extends Model {}
 
 That single block above auto-generates all of the following:
 
-- `GET /api/users` (search + sort + pagination + response caching)
-- `GET /api/users/{id}`
+- `GET /api/users` (search + sort + pagination + response caching + profile eager-loaded)
+- `GET /api/users/{id}` (profile eager-loaded)
 - `POST /api/users` (with auto validation)
-- `PUT/PATCH /api/users/{id}` (with auto validation)
+- `PUT/PATCH /api/users/{id}` (with auto validation + `unique` self-exclusion via `{id}`)
 - `DELETE /api/users/{id}`
-- `auth:sanctum` protection on every endpoint
+- `auth:sanctum` on write endpoints, `throttle:60,1` on all endpoints
+- All responses wrapped through `UserResource` (JsonResource)
 - An OpenAPI 3.0 spec via `php artisan laraattr:docs`
 
 ---
@@ -39,6 +42,7 @@ That single block above auto-generates all of the following:
   - [`#[Fillable]`](#fillable)
   - [`#[Hidden]`](#hidden)
   - [`#[Middleware]`](#middleware)
+  - [`#[With]`](#with)
   - [`#[Searchable]`](#searchable)
   - [`#[Sortable]`](#sortable)
   - [`#[Paginate]`](#paginate)
@@ -102,7 +106,7 @@ class UserSchema
     public string $name;
 
     #[Fillable]
-    #[Validate('required|email|unique:users')]
+    #[Validate('required|email|unique:users,email,{id}')]
     public string $email;
 
     #[Hidden]
@@ -186,6 +190,7 @@ Why:
     prefix: '/api/users',                              // route prefix (required)
     name: 'users',                                     // route-name prefix (optional, derived from prefix if null)
     only: ['index', 'show', 'store', 'update', 'destroy'],  // actions to expose (optional, defaults to all 5)
+    resource: UserResource::class,                     // JsonResource subclass (optional)
 )]
 class User extends Model {}
 ```
@@ -193,6 +198,7 @@ class User extends Model {}
 - `prefix` — URL prefix. Slashes are normalized.
 - `name` — Laravel route name prefix. If `null`, it's derived from the prefix (`/api/users` → `api.users`).
 - `only` — which CRUD actions to expose. Pass `['index', 'show']` to get a read-only API.
+- `resource` — an `Illuminate\Http\Resources\Json\JsonResource` subclass. When set, every response (`index`, `show`, `store`, `update`, `restore`) is piped through it — `$resource::collection()` for index and `new $resource($model)` for single-model responses. When omitted, the raw Eloquent model is JSON-serialized as before.
 
 ### `#[Schema]`
 
@@ -217,7 +223,7 @@ class UserSchema
     #[Validate('required|string|max:255')]
     public string $name;
 
-    #[Validate(['required', 'email', 'unique:users'])]
+    #[Validate('required|email|unique:users,email,{id}')]
     public string $email;
 
     #[Validate('required|integer|min:0|max:120')]
@@ -228,6 +234,8 @@ class UserSchema
 Standard Laravel validation rules. Both pipe-string (`'required|string'`) and array (`['required', 'string']`) forms are supported.
 
 Rules are applied automatically on `store` / `update`, and a 422 response is returned on failure.
+
+**`{id}` placeholder:** Use `{id}` in validation rules to reference the current record's id. On `update`, it's replaced with the actual route id (e.g., `unique:users,email,5` — self-excluded). On `store`, it becomes `NULL` so the rule applies without exclusion. This solves the classic "unique fails on update" problem.
 
 ### `#[Fillable]`
 
@@ -268,16 +276,60 @@ Independent of `#[Fillable]` — you can mark a field as both fillable and hidde
 **Target:** Class (Model), repeatable
 
 ```php
-#[Middleware('auth:sanctum', 'throttle:60,1')]
+// Apply to all actions
+#[Middleware('throttle:60,1')]
 class User extends Model {}
 
-// Or split across multiple lines
-#[Middleware('auth:sanctum')]
-#[Middleware('verified')]
-class Order extends Model {}
+// Multiple middlewares on a single line
+#[Middleware(['auth:sanctum', 'throttle:60,1'])]
+class User extends Model {}
+
+// Per-action scoping — auth only on write endpoints
+#[Middleware('auth:sanctum', only: ['store', 'update', 'destroy'])]
+#[Middleware('throttle:60,1')]
+class User extends Model {}
+
+// Exclude specific actions
+#[Middleware('signed', except: ['index'])]
+class User extends Model {}
 ```
 
-Applies middleware to every route generated for the model. You can list multiple middlewares as variadic arguments on a single line, or repeat the attribute (it's `IS_REPEATABLE`).
+Applies middleware to routes generated for the model. Repeatable (`IS_REPEATABLE`).
+
+- `middleware` — a single string or an array of middleware names.
+- `only` — actions this middleware applies to. Empty (default) = all actions.
+- `except` — actions to exclude. `only` takes precedence over `except`.
+
+**Breaking change in v0.2.0:** The old variadic form `#[Middleware('a', 'b')]` no longer works because the second positional argument is now `$only`. Use `#[Middleware(['a', 'b'])]` instead.
+
+### `#[With]`
+
+**Target:** Class (Model), repeatable
+
+```php
+// Eager-load on both index and show (default)
+#[With(['profile', 'tags'])]
+class User extends Model {}
+
+// Scope to specific actions
+#[With(['comments'], only: ['show'])]
+class Article extends Model {}
+```
+
+Eager-loads the given Eloquent relations on `index` and/or `show` responses.
+
+- `relations` — a string or array of relation names (supports dot-paths like `author.profile`).
+- `only` — actions to apply to. Defaults to `['index', 'show']`.
+
+Repeat the attribute to scope different relation sets to different actions:
+
+```php
+#[With(['author'])]                   // index + show
+#[With(['comments.replies'], only: ['show'])]  // show only
+class Article extends Model {}
+```
+
+Relations are passed straight to Eloquent's `with()` (index) or loaded via the query builder (show), so you get eager-loading and avoid N+1 queries automatically.
 
 ### `#[Searchable]`
 
@@ -762,7 +814,7 @@ LaraAttr provides the following security guards out of the box:
 2. **SQL injection prevention (sorting).** `#[Sortable]` is whitelist-based. A client trying `?sort=password` to sort by an arbitrary column is silently ignored.
 3. **DoS prevention (pagination).** `#[Paginate]`'s `maxPerPage` enforces a hard upper bound on page size. `?per_page=99999999` is safe.
 4. **Response field masking.** `#[Hidden]` fields are automatically excluded from every response (`index`, `show`, `store`, `update`).
-5. **Authentication / authorization.** Use standard Laravel middleware via `#[Middleware('auth:sanctum')]` or similar.
+5. **Authentication / authorization.** Use standard Laravel middleware via `#[Middleware('auth:sanctum')]`. Scope to specific actions with `only:` / `except:` for fine-grained control.
 
 ---
 
@@ -813,7 +865,7 @@ it('lists users', function () {
 });
 ```
 
-LaraAttr ships with 99 tests of its own (Pest-based):
+LaraAttr ships with 110 tests of its own (Pest-based):
 
 ```bash
 vendor/bin/pest
@@ -851,14 +903,11 @@ If you don't add `#[Paginate]`, `index` returns every row (dangerous!). Always d
 
 ## Known limitations
 
-1. **No method-level `#[Middleware]`.** Only class-level middleware is supported. To apply different middleware to each of the 5 CRUD actions, you need a separate controller.
-2. **Response envelope is not customizable.** Eloquent models are JSON-serialized as-is. Resource Response transformation is on the v0.5+ roadmap.
-3. **No store/update split for `Validate`.** Cases like `unique` ignoring the current row on update need to be handled by the user.
-4. **`Searchable` is plain LIKE only.** No full-text search, no relation search.
-5. **Cannot force listeners onto a queue.** A listener must implement `ShouldQueue` itself.
-6. **No force-delete route.** A `DELETE /{id}/force` style endpoint is not provided automatically beyond soft delete.
-7. **Cache invalidation on bypass writes is not supported.** Observer-based auto-invalidation is on the v0.5+ roadmap.
-8. **Multi-DB connections are untested.** They likely work, but no test coverage exists.
+1. **`Searchable` is plain LIKE only.** No full-text search, no relation search.
+2. **Cannot force listeners onto a queue.** A listener must implement `ShouldQueue` itself.
+3. **No force-delete route.** A `DELETE /{id}/force` style endpoint is not provided automatically beyond soft delete.
+4. **Cache invalidation on bypass writes is not supported.** Observer-based auto-invalidation is on the v0.5+ roadmap.
+5. **Multi-DB connections are untested.** They likely work, but no test coverage exists.
 
 ---
 
